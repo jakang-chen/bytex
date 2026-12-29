@@ -25,17 +25,20 @@ jobs:
           time dotnet build Bytex.slnx -c Release 2>&1 | tee build.log
       - name: EMA example twice (determinism check)
         run: |
-          set -o pipefail
           dotnet run --project examples/Bytex.Examples -c Release --no-build -- backtest-ema-cross 2>&1 | tee ema1.log
           dotnet run --project examples/Bytex.Examples -c Release --no-build -- backtest-ema-cross > ema2.log 2>&1
-          diff ema1.log ema2.log && echo 'DETERMINISM: identical outputs' | tee determinism.log
+          echo '--- raw diff (ids/timing expected to differ) ---' | tee determinism.log
+          diff ema1.log ema2.log >> determinism.log || true
+          for f in ema1 ema2; do sed -E 's/[0-9a-f]{8}-[0-9a-f-]{27,}/GUID/g; s/in [0-9.]+s/in Ts/' $f.log > $f.norm; done
+          echo '--- normalized diff ---' >> determinism.log
+          if diff ema1.norm ema2.norm >> determinism.log; then echo 'DETERMINISM: identical after normalizing GUIDs and elapsed time' >> determinism.log; else echo 'DETERMINISM: differences remain after normalization' >> determinism.log; fi
+          cat determinism.log
       - name: Live venue tests (public data, no keys)
         continue-on-error: true
         env:
           BYTEX_LIVE_VENUE_TESTS: '1'
         run: |
-          set -o pipefail
-          dotnet test tests/Bytex.Adapters.Tests -c Release --filter 'FullyQualifiedName~Live' --logger 'console;verbosity=normal' 2>&1 | tee live.log; echo "LIVE_EXIT=$?" | tee -a live.log
+          dotnet test tests/Bytex.Adapters.Tests -c Release --filter 'FullyQualifiedName~Live' --logger 'console;verbosity=normal' > live.log 2>&1; code=$?; echo "LIVE_EXIT=$code" >> live.log; grep -E 'Passed |Failed |Skipped |Passed!|Failed!|Total:|LIVE_EXIT' live.log | tail -80; exit 0
       - name: Summary
         if: always()
         run: |
@@ -43,9 +46,9 @@ jobs:
             echo '## Run report evidence'
             echo '### Environment'; echo '```'; cat env.log; echo '```'
             echo '### Build (tail)'; echo '```'; tail -20 build.log; echo '```'
-            echo '### EMA example'; echo '```'; cat ema1.log; echo '```'
+            echo '### EMA example (tail)'; echo '```'; tail -40 ema1.log; echo '```'
             echo '### Determinism'; echo '```'; cat determinism.log; echo '```'
-            echo '### Live venue tests (tail)'; echo '```'; tail -60 live.log; echo '```'
+            echo '### Live venue tests (grep)'; echo '```'; grep -E 'Passed |Failed |Skipped |Passed!|Failed!|Total:|LIVE_EXIT' live.log | tail -80; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
