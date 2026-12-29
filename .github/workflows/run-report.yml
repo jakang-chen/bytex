@@ -1,0 +1,54 @@
+name: run-report
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/run-report.yml'
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Environment
+        run: |
+          set -o pipefail
+          { uname -a; grep -E '^(PRETTY_NAME|VERSION)=' /etc/os-release; dotnet --info; git rev-parse HEAD; } 2>&1 | tee env.log
+      - name: Build
+        run: |
+          set -o pipefail
+          time dotnet build Bytex.slnx -c Release 2>&1 | tee build.log
+      - name: EMA example twice (determinism check)
+        run: |
+          set -o pipefail
+          dotnet run --project examples/Bytex.Examples -c Release --no-build -- backtest-ema-cross 2>&1 | tee ema1.log
+          dotnet run --project examples/Bytex.Examples -c Release --no-build -- backtest-ema-cross > ema2.log 2>&1
+          diff ema1.log ema2.log && echo 'DETERMINISM: identical outputs' | tee determinism.log
+      - name: Live venue tests (public data, no keys)
+        continue-on-error: true
+        env:
+          BYTEX_LIVE_VENUE_TESTS: '1'
+        run: |
+          set -o pipefail
+          dotnet test tests/Bytex.Adapters.Tests -c Release --filter 'FullyQualifiedName~Live' --logger 'console;verbosity=normal' 2>&1 | tee live.log; echo "LIVE_EXIT=$?" | tee -a live.log
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '## Run report evidence'
+            echo '### Environment'; echo '```'; cat env.log; echo '```'
+            echo '### Build (tail)'; echo '```'; tail -20 build.log; echo '```'
+            echo '### EMA example'; echo '```'; cat ema1.log; echo '```'
+            echo '### Determinism'; echo '```'; cat determinism.log; echo '```'
+            echo '### Live venue tests (tail)'; echo '```'; tail -60 live.log; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: run-report-logs
+          path: '*.log'
